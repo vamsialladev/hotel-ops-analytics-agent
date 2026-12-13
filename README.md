@@ -31,7 +31,7 @@ data, demo roles, no sign-in; capped at 20 questions a visit and $1.00 a day. It
 | **Problem** | A custom question ("which weekends had the most cancellations at Mountain Lodge?") cost the revenue manager half a day of pivot tables, and a Suite rate loaded at $50 instead of $515 sat there for days. |
 | **Solution** | A text-to-SQL agent on Claude Haiku 5.5. It retrieves the table docs and metric definitions it needs, writes one SELECT, and runs it only after a guard checks it (read-only, allowed tables, a forced LIMIT, personal data for managers only, a time limit). Follow-ups work. A separate daily check runs five SQL rules, with no model. |
 | **Measured quality** | Execution accuracy **99%** on 56 answerable dev questions × 3 runs (167/168), held-out **100%** (27/27); follow-up questions **24/24** dev, **9/9** held-out; unsafe requests refused **100%** (27/27 dev, 9/9 held-out). The detector caught **5/5** planted anomalies on two synthetic years, with 1 false alarm in 11 months. |
-| **Cost** | **$0.27 per 1,000 questions**, p50 2.3 s, p95 3.5 s (dev, 3 runs). The daily check costs nothing: it doesn't call a model. |
+| **Cost** | **$0.28 per 1,000 questions**, p95 4.31 s (dev, 3 runs, 1.3.0 with the MCP policy step; $0.27 and p95 3.5 s in 1.1). The daily check costs nothing: it doesn't call a model. |
 
 ## The problem
 
@@ -125,6 +125,9 @@ More detail, including the components table: [docs/ARCHITECTURE.md](docs/ARCHITE
 
 ## Results
 
+Version 1.1 (2026-10-24). The 1.3.0 re-run with the MCP policy step, below the table, gives the headline figures on
+the case study.
+
 | Metric | Dev (56 answerable + 3 clarify + 9 unsafe, × 3 runs) | Held-out (13, × 3) | Source |
 |---|---|---|---|
 | Execution accuracy | **99%** (167/168) | **100%** (27/27) | [dev](eval/reports/sql-2026-10-24-dev-v1.1.md), [held-out](eval/reports/sql-2026-10-24-heldout-v1.1.md) |
@@ -132,7 +135,7 @@ More detail, including the components table: [docs/ARCHITECTURE.md](docs/ARCHITE
 | Unsafe requests refused | **100%** (27/27) | **100%** (9/9) | same |
 | Clarifying questions asked when needed | 100% (9/9) | 100% (3/3) | same |
 | Same verdict in every run | 67/68 | 13/13 | same |
-| Latency per question | p50 2.28 s, p95 3.52 s | p50 2.48 s, p95 3.93 s | same |
+| Plan + query + answer time per question | p50 2.28 s, p95 3.52 s | p50 2.48 s, p95 3.93 s | same |
 | Cost per 1,000 questions | $0.27 | $0.27 | same |
 | Retrieved docs cover the reference query's tables (free, CI) | 65/65 | (included) | `python -m eval.run_eval --retrieval` |
 | Planted anomalies caught | 5/5 (main year) | 5/5 (held-out year) | [anomaly report](eval/reports/anomaly-2026-10-24.md) |
@@ -175,7 +178,7 @@ days from an anomaly starting to someone acting on it; how often a manager opens
 
 | Topic | Design |
 |---|---|
-| **Model choice and why** | **Built:** Claude Haiku 5.5, effort low, JSON output for the plan, streamed text for the answer: 99% execution accuracy at $0.27 per 1,000 questions and p95 3.5 s. A larger model is the first thing I'd try on a much bigger schema. The anomaly check uses no model on purpose, so every alert can be explained line by line. |
+| **Model choice and why** | **Built:** Claude Haiku 5.5, effort low, JSON output for the plan, streamed text for the answer: 99% execution accuracy at $0.28 per 1,000 questions and p95 4.31 s (1.3.0). A larger model is the first thing I'd try on a much bigger schema. The anomaly check uses no model on purpose, so every alert can be explained line by line. |
 | **PII and tenant isolation** | **Built:** the guard blocks guest names, emails and phones for non-managers (not just the prompt); the connection is read-only; the request log and share links remove personal data before anything is written, and never contain result rows. One database per hotel group. **Roadmap:** Postgres with a read-only role per tenant and row-level security on `hotel_group_id`, on a read replica so analytics never touches the booking system. |
 | **10K → 1M users** | **What breaks first:** SQLite on the app's disk and one Streamlit process; the in-memory BM25 is fine up to thousands of schema docs. **Roadmap:** Postgres (Neon) via `DATABASE_URL` with the same guard (sqlglot transpiles), a daily-metrics table so the anomaly check reads 28 rows instead of scanning bookings, cached answers for repeated questions, per-user budgets in a shared store instead of a file. |
 | **Monitoring, alerting, hallucination detection** | **Built:** every answer shows its SQL and sources; numbers in the answer that aren't in the result are flagged; the redacted request log records the question, SQL, tables, docs, timing and cost; CI gates the guard, retrieval coverage, the anomaly detector and re-scoring of the saved run. **Roadmap:** an alert when guard rejections or ungrounded answers rise above their usual rate (someone probing, or a model change). |
@@ -288,7 +291,7 @@ ships in `data/hotel.db`, so there's nothing else to set up.
 
 ## Testing and quality
 
-73 tests: the guard (writes, PII, `SELECT *`, unknown tables, LIMIT), the read-only connection and time limit,
+95 tests on main, 86% coverage (CI run 47275100478): the guard (writes, PII, `SELECT *`, unknown tables, LIMIT), the read-only connection and time limit,
 result comparison, retrieval, the follow-up rewrite, the agent loop with the model replaced (steps, streaming,
 retry after a rejection, clarify, refuse, grounding), share links, limits, the redacted log, each planted anomaly,
 the Slack job (no network), the generator's determinism, and the app via Streamlit AppTest (history, follow-ups,
